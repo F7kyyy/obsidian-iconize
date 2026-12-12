@@ -131,6 +131,11 @@ const checkMissingIcons = async (
 
   // Remove all icon files that can not be found in the data.
   for (const iconPack of plugin.getIconPackManager().getIconPacks()) {
+    // Never delete icons from user-managed custom icon packs.
+    if (iconPack.getIsCustom()) {
+      continue;
+    }
+
     // Checks if the icon pack exists.
     const doesIconPackExist = await plugin.app.vault.adapter.exists(
       `${plugin.getIconPackManager().getPath()}/${iconPack.getName()}`,

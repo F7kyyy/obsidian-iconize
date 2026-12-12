@@ -57,7 +57,14 @@ export class IconPack {
       return undefined;
     }
 
-    this.icons.push(icon);
+    const existingIndex = this.icons.findIndex(
+      (existing) => existing.name === icon.name,
+    );
+    if (existingIndex > -1) {
+      this.icons[existingIndex] = icon;
+    } else {
+      this.icons.push(icon);
+    }
 
     return icon;
   }
@@ -91,5 +98,9 @@ export class IconPack {
 
   public getIcons(): Icon[] {
     return this.icons;
+  }
+
+  public getIsCustom(): boolean {
+    return this.isCustom;
   }
 }

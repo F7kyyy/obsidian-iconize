@@ -40,77 +40,179 @@ export class IconPackManager {
     this.preloadedIcons = [];
   }
 
-  public async init(): Promise<void> {
-    const loadedIconPacks = await this.plugin.app.vault.adapter.list(this.path);
-    for (let i = 0; i < loadedIconPacks.files.length; i++) {
-      const fileName = loadedIconPacks.files[i];
+  private extractFolderName(folderPath: string): string {
+    return folderPath.split(/[\\/]/).filter(Boolean).pop() ?? '';
+  }
+
+  private getZipIconPackNames(files: string[]): Set<string> {
+    const zipNames = new Set<string>();
+    for (const fileName of files) {
       if (fileName.endsWith('.zip')) {
-        const iconPackName = fileName.split('/').pop().split('.zip')[0];
-        let iconPack = new IconPack(this.plugin, iconPackName, false);
-
-        if (iconPackName === LUCIDE_ICON_PACK_NAME) {
-          iconPack = this.lucideIconPack.init(iconPack);
+        const iconPackName = this.extractFolderName(fileName).slice(0, -4);
+        if (iconPackName) {
+          zipNames.add(iconPackName);
         }
-
-        this.iconPacks.push(iconPack);
-        logger.info(`Initialized icon pack '${iconPackName}'`);
       }
     }
+    return zipNames;
+  }
 
-    if (this.plugin.doesUseNativeLucideIconPack()) {
+  public async init(): Promise<void> {
+    if (!(await this.plugin.app.vault.adapter.exists(this.path))) {
+      return;
+    }
+
+    const loadedIconPacks = await this.plugin.app.vault.adapter.list(this.path);
+    const zipNames = this.getZipIconPackNames(loadedIconPacks.files);
+
+    for (const iconPackName of zipNames) {
+      if (this.getIconPackByName(iconPackName)) {
+        continue;
+      }
+
+      let iconPack = new IconPack(this.plugin, iconPackName, false);
+      if (iconPackName === LUCIDE_ICON_PACK_NAME) {
+        iconPack = this.lucideIconPack.init(iconPack);
+      }
+
+      this.iconPacks.push(iconPack);
+      logger.info(`Initialized icon pack '${iconPackName}'`);
+    }
+
+    // Register custom icon pack directories immediately so they are available before loadAll completes.
+    for (const folderPath of loadedIconPacks.folders) {
+      const folderName = this.extractFolderName(folderPath);
+      if (
+        !folderName ||
+        folderName.startsWith('.') ||
+        zipNames.has(folderName) ||
+        this.getIconPackByName(folderName)
+      ) {
+        continue;
+      }
+
+      const iconPack = new IconPack(this.plugin, folderName, true);
+      this.iconPacks.push(iconPack);
+      logger.info(`Initialized custom icon pack '${folderName}'`);
+    }
+
+    if (
+      this.plugin.doesUseNativeLucideIconPack() &&
+      !this.getIconPackByName(LUCIDE_ICON_PACK_NAME)
+    ) {
       const iconPack = this.lucideIconPack.init();
       this.iconPacks.push(iconPack);
     }
   }
 
-  public async loadAll(): Promise<void> {
+  /**
+   * Loads custom icon pack directories from disk and returns whether any pack or icon count changed.
+   */
+  public async loadCustomIconPacks(): Promise<boolean> {
+    if (!(await this.plugin.app.vault.adapter.exists(this.path))) {
+      return false;
+    }
+
     const loadedIconPacks = await this.plugin.app.vault.adapter.list(this.path);
+    const zipNames = this.getZipIconPackNames(loadedIconPacks.files);
+    return this.loadCustomIconPacksFromFolders(
+      loadedIconPacks.folders,
+      zipNames,
+    );
+  }
+
+  private async loadCustomIconPacksFromFolders(
+    folders: string[],
+    zipNames: Set<string>,
+  ): Promise<boolean> {
+    let changed = false;
+
+    for (const folderPath of folders) {
+      const folderName = this.extractFolderName(folderPath);
+      // Continue if hidden or backed by a zip icon pack.
+      if (
+        !folderName ||
+        folderName.startsWith('.') ||
+        zipNames.has(folderName)
+      ) {
+        continue;
+      }
+
+      const existingIconPack = this.getIconPackByName(folderName);
+      const iconPack =
+        existingIconPack ?? new IconPack(this.plugin, folderName, true);
+
+      const files = await this.fileManager.getFilesInDirectory(
+        `${this.path}/${folderName}`,
+      );
+      const loadedIcons: Icon[] = [];
+      for (const filePath of files) {
+        if (!filePath.toLowerCase().endsWith('.svg')) {
+          continue;
+        }
+        const rawFilename = filePath.split(/[\\/]/).pop();
+        if (!rawFilename) {
+          continue;
+        }
+        const iconName = getNormalizedName(rawFilename);
+        const iconContent = await this.plugin.app.vault.adapter.read(filePath);
+        const generated = generateIcon(iconPack, iconName, iconContent);
+        if (generated) {
+          loadedIcons.push(generated);
+        }
+      }
+
+      const prevCount = existingIconPack
+        ? existingIconPack.getIcons().length
+        : -1;
+      iconPack.setIcons(loadedIcons);
+
+      if (!existingIconPack) {
+        this.iconPacks.push(iconPack);
+        changed = true;
+      } else if (prevCount !== loadedIcons.length) {
+        changed = true;
+      }
+
+      logger.info(
+        `Loaded icon pack '${folderName}' (amount of icons: ${loadedIcons.length})`,
+      );
+    }
+
+    return changed;
+  }
+
+  public async loadAll(): Promise<void> {
+    if (!(await this.plugin.app.vault.adapter.exists(this.path))) {
+      return;
+    }
+
+    const loadedIconPacks = await this.plugin.app.vault.adapter.list(this.path);
+    const zipNames = this.getZipIconPackNames(loadedIconPacks.files);
+
+    // Load custom-made icon packs first so a broken zip never blocks user custom packs.
+    await this.loadCustomIconPacksFromFolders(
+      loadedIconPacks.folders,
+      zipNames,
+    );
 
     // Extract all zip files which will be downloaded icon packs.
     const zipFiles: Record<string, JSZip.JSZipObject[]> = {};
     for (let i = 0; i < loadedIconPacks.files.length; i++) {
       const fileName = loadedIconPacks.files[i];
       if (fileName.endsWith('.zip')) {
-        const arrayBuffer =
-          await this.plugin.app.vault.adapter.readBinary(fileName);
-        const files = await readZipFile(arrayBuffer);
-        const iconPackName = fileName.split('/').pop().split('.zip')[0];
-        zipFiles[iconPackName] = files;
-      }
-    }
-
-    // Check for custom-made icon packs.
-    for (let i = 0; i < loadedIconPacks.folders.length; i++) {
-      const folderName = loadedIconPacks.folders[i].split('/').pop();
-      // Continue if the icon pack does have a zip file.
-      if (zipFiles[folderName]) {
-        continue;
-      }
-
-      const iconPack = new IconPack(this.plugin, folderName, true);
-
-      const files = await this.fileManager.getFilesInDirectory(
-        `${this.path}/${folderName}`,
-      );
-      const loadedIcons: Icon[] = [];
-      // Convert files into loaded svgs.
-      for (let j = 0; j < files.length; j++) {
-        const iconNameRegex = files[j].match(
-          new RegExp(this.path + '/' + folderName + '/(.*)'),
-        );
-        const iconName = getNormalizedName(iconNameRegex[1]);
-        const iconContent = await this.plugin.app.vault.adapter.read(files[j]);
-        const icon = generateIcon(iconPack, iconName, iconContent);
-        if (icon) {
-          loadedIcons.push(icon);
+        const iconPackName = this.extractFolderName(fileName).slice(0, -4);
+        try {
+          const arrayBuffer =
+            await this.plugin.app.vault.adapter.readBinary(fileName);
+          const files = await readZipFile(arrayBuffer);
+          zipFiles[iconPackName] = files;
+        } catch (error) {
+          logger.error(
+            `Failed to read zip file for icon pack '${iconPackName}':`,
+            error,
+          );
         }
-      }
-
-      if (!this.getIconPackByName(folderName)) {
-        this.iconPacks.push(iconPack);
-        logger.info(
-          `Loaded icon pack '${folderName}' (amount of icons: ${loadedIcons.length})`,
-        );
       }
     }
 
@@ -373,7 +475,7 @@ export class IconPackManager {
       (ip) => ip.getName() === iconPack.getName(),
     );
     if (iconPackIndex > -1) {
-      this.iconPacks.splice(iconPackIndex);
+      this.iconPacks.splice(iconPackIndex, 1);
     }
     await iconPack.delete();
   }

@@ -177,3 +177,50 @@ describe('getIconByName', () => {
     expect(result).toBe(null);
   });
 });
+
+describe('checkMissingIcons', () => {
+  it('should not remove unused svg files from custom icon packs', async () => {
+    const removeMock = vi.fn(async () => undefined);
+    const mockPlugin = {
+      getSettings: () => ({ rules: [] as any[] }),
+      getIconPackManager: () => ({
+        getPath: () => '.obsidian/icons',
+        getIconPackByPrefix: (): any => undefined,
+        getIconPacks: () => [
+          {
+            getName: () => 'custom-icons',
+            getPrefix: () => 'Ci',
+            getIsCustom: () => true,
+          },
+          {
+            getName: () => 'simple-icons',
+            getPrefix: () => 'Si',
+            getIsCustom: () => false,
+          },
+        ],
+      }),
+      app: {
+        vault: {
+          adapter: {
+            exists: vi.fn(async () => true),
+            list: vi.fn(async (dir: string) => ({
+              files:
+                dir === '.obsidian/icons/custom-icons'
+                  ? ['.obsidian/icons/custom-icons/UnusedCustom.svg']
+                  : ['.obsidian/icons/simple-icons/unused.svg'],
+              folders: [],
+            })),
+            remove: removeMock,
+          },
+        },
+      },
+    } as any;
+
+    await icon.checkMissingIcons(mockPlugin, []);
+
+    expect(removeMock).toHaveBeenCalledTimes(1);
+    expect(removeMock).toHaveBeenCalledWith(
+      '.obsidian/icons/simple-icons/unused.svg',
+    );
+  });
+});

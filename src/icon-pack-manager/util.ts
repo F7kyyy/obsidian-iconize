@@ -93,7 +93,7 @@ export function generateIcon(
   )[0];
 
   const icon: Icon = {
-    name: normalizedName.split('.svg')[0],
+    name: normalizedName.replace(/\.svg$/i, ''),
     prefix: iconPack.getPrefix(),
     iconPackName: iconPack.getName(),
     displayName: iconName,

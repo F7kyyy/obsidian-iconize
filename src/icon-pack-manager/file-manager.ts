@@ -19,13 +19,13 @@ export class FileManager {
     filename: string,
     content: string,
     absoluteFilename?: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const normalizedFilename = getNormalizedName(filename);
     const exists = await this.plugin.app.vault.adapter.exists(
       `${path}/${iconPackName}/${normalizedFilename}`,
     );
     if (exists) {
-      const folderSplit = absoluteFilename.split('/');
+      const folderSplit = absoluteFilename ? absoluteFilename.split('/') : [];
       if (folderSplit.length >= 2) {
         const folderName = folderSplit[folderSplit.length - 2];
         const newFilename = folderName + normalizedFilename;
@@ -40,21 +40,24 @@ export class FileManager {
           `[${config.PLUGIN_NAME}] Renamed ${normalizedFilename} to ${newFilename} to avoid duplication.`,
           8000,
         );
-      } else {
-        logger.warn(
-          `Could not create icons with duplicated file names (file name: ${normalizedFilename})`,
-        );
-        new Notice(
-          `[${config.PLUGIN_NAME}] Could not create duplicated icon name (${normalizedFilename})`,
-          8000,
-        );
+        return true;
       }
-    } else {
-      await this.plugin.app.vault.adapter.write(
-        `${path}/${iconPackName}/${normalizedFilename}`,
-        content,
+
+      logger.warn(
+        `Could not create icons with duplicated file names (file name: ${normalizedFilename})`,
       );
+      new Notice(
+        `[${config.PLUGIN_NAME}] Could not create duplicated icon name (${normalizedFilename})`,
+        8000,
+      );
+      return false;
     }
+
+    await this.plugin.app.vault.adapter.write(
+      `${path}/${iconPackName}/${normalizedFilename}`,
+      content,
+    );
+    return true;
   }
 
   // TODO: Maybe remove `path` and combine with `dir` param.
